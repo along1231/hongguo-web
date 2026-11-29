@@ -100,7 +100,7 @@ curl -s http://localhost:8787/health
 正常返回：
 
 ```json
-{"service":"hongguo-web","ok":true,"version":"0.14.20","active":"hongguo","sources":7,"accounts":true,"tokenRequired":false}
+{"service":"hongguo-web","ok":true,"version":"0.14.26","active":"hongguo","sources":5,"accounts":true,"tokenRequired":false}
 ```
 
 也可以跑仓库自带的冒烟脚本（检查健康、源列表、首页、猜你喜欢、通道探针等）：
@@ -199,7 +199,7 @@ docker run -d --name hongguo-web \
 
 不用 compose 时换端口：把 `-p 8787:8787` 和 `-e PORT=8787` 一起改成同一个端口即可。
 
-想固定版本就把镜像换成 `ghcr.io/kid941005/hongguo-web:0.14.25`（Docker Hub 上同名：`docker.io/kid941005/hongguo-web:0.14.25`）。
+想固定版本就把镜像换成 `ghcr.io/kid941005/hongguo-web:0.14.26`（Docker Hub 上同名：`docker.io/kid941005/hongguo-web:0.14.26`）。
 
 ### 镜像与标签
 
@@ -235,7 +235,7 @@ docker run -d --name hongguo-web \
 | 关闭官方 SDK 取址 | environment.HONGGUO_SDK_PLAYBACK: `"0"`（不启用 Python SDK 通道，仅走旧接口与 360P 兼容通道） |
 | 允许代理内网媒体 | environment.ALLOW_PRIVATE_MEDIA: `"1"`（默认拒绝，防 SSRF） |
 | 改时区 | environment.TZ: `"Asia/Shanghai"` |
-| 固定版本 | image 改成 `ghcr.io/kid941005/hongguo-web:0.14.25`，或 Docker Hub 的 `docker.io/kid941005/hongguo-web:0.14.25` |
+| 固定版本 | image 改成 `ghcr.io/kid941005/hongguo-web:0.14.26`，或 Docker Hub 的 `docker.io/kid941005/hongguo-web:0.14.26` |
 
 ### 基础
 
@@ -310,7 +310,7 @@ docker run -d --name hongguo-web \
 - **推荐页**：把内置红果四个榜单（热播 / 真人 / 漫剧 / AI）按真实评分合并排序，卡片显示评分。
 - **猜你喜欢**：基于观看历史的三路信号合并排序——协同过滤、相似题材、热门兜底；登录后跨设备一致，未登录只用本机历史做种子。
 - **搜索**：红果内置源按「官网索引 → App 签名通道 → 首页推荐池」三级降级；官网索引每页 10 条，支持翻页；关键词超过 30 字按前 30 字检索。
-- **多源聚合搜索**：源下拉框选「🔎 全部源（聚合搜索）」再搜索，所有可用源并发查询、谁先返回先展示，卡片带源名徽标；顶部提示条显示已返回源数、总条数与各源失败原因。模板与示例源不参与聚合。
+- **多源聚合搜索**：源下拉框选「🔎 全部源（聚合搜索）」再搜索，所有可用源并发查询、谁先返回先展示，卡片带源名徽标；顶部提示条显示已返回源数、总条数与各源失败原因。
 
 ### 播放与清晰度
 
@@ -522,7 +522,7 @@ hongguo-web/
 │  ├─ selftest.mjs                  # 离线自测（182 断言）
 │  ├─ scripts/smoke.mjs             # 发布冒烟
 │  └─ sources/                      # JS 源运行时、沙箱、管理
-├─ sources/builtin/                 # qimao / xifan / xingya / niuniu / template / maccms（红果是内置伪源，由 provider 提供）
+├─ sources/builtin/                 # qimao / xifan / xingya / niuniu（红果是内置伪源，由 provider 提供）
 └─ web/                             # 前端静态页 + hls.js + PWA
 ```
 
@@ -560,6 +560,7 @@ hongguo-web/
 
 最新发布见 [Releases](https://github.com/kid941005/hongguo-web/releases)。main 对应 `:edge`；正式版本打 v* 标签并同时推 `:版本号` 与 `:latest`。
 
+- **v0.14.26**：移除内置的「苹果CMS通用源」和「模板源(示例)」。内置源精简为红果 + 牛牛 + 七猫 + 西饭 + 星芽；源下拉、聚合搜索、换源候选不再需要排除示例源。需要写自定义源可继续按 README 的 JS 源规范编写后导入。
 - **v0.14.25**：修正 v0.14.24 的预取触发时机。红果转码 HLS 刚起播时清单只报十几秒，旧逻辑会把它误判成「这一集只剩十几秒」而在开播瞬间就预取下一集；现在起播/续播点 5 秒内不预取，等清单完成（`hlsLive=false`）且距片尾 20 秒才触发。实测红果 1080P 首集开播 38 秒内缓存始终为空，转码清单完成后拖到片尾前 15 秒才预取，切集 231ms 且不再重复请求 `/api/play`。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.25`，状态 healthy）。
 - **v0.14.24**：新增「下一集预取」。播放到距片尾 20 秒时，提前请求下一集的 `/api/play` 并缓存完整响应；直链 mp4 用隐藏 video 预拉首帧，HLS 会逐层解析「主清单 → 子清单 → 首个分片」预热（顺带触发服务端提前转码），切集时直接复用，不再等「上游取址 + 首块解密」。实测切集耗时 xifan 564→447ms、qimao 307→252ms，自动连播同样命中缓存、不再重复取址；关闭播放器/换源会中止预取，最多缓存 6 条、5 分钟后过期。
 - **v0.14.23**：完善 v0.14.22 的首次加载。刚注册 / 轮换的匿名设备身份偶尔仍被 App 视频接口返回 200 空正文，导致第一次打开详情回落到官网兜底（只剩前几集）；现在空正文时最多换身份重试 3 次（退避 250ms / 600ms），首次打开也能拿到完整分集。

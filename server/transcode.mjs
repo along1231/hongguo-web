@@ -333,12 +333,15 @@ export function dropStage(dir) {
 // 转码共用的编码参数（输出封装由调用方追加）。
 // VVC：输入是裸 Annex B 码流（-f vvc）+ 另一份纯音频 MP4；
 // HEVC：输入就是标准 MP4，音视频一起读，并加码率上限避免 1080P 转出过大的文件。
+// 预设默认 superfast（原 veryfast）：1080P 实时转码余量约多 39%，弱 NAS 上 2× 播放不再抢不过转码；
+// 需要更高画质可用 TRANSCODE_PRESET 覆盖（如 veryfast）。
+const X264_PRESET = process.env.TRANSCODE_PRESET || "superfast";
 export function h264Args(staged) {
   const { vFile, aFile, hasAudio } = staged || {};
   if (staged && staged.kind === "hevc") {
     const args = ["-hide_banner", "-v", "error", "-nostdin", "-i", staged.mp4File, "-map", "0:v:0"];
     if (hasAudio) args.push("-map", "0:a:0");
-    args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+    args.push("-c:v", "libx264", "-preset", X264_PRESET, "-crf", "23", "-pix_fmt", "yuv420p",
       "-maxrate", "2500k", "-bufsize", "5000k", "-c:a", "copy");
     return args;
   }
@@ -346,7 +349,7 @@ export function h264Args(staged) {
   if (staged && staged.kind === "hevc-stream") {
     const args = ["-hide_banner", "-v", "error", "-nostdin", "-i", "pipe:0", "-map", "0:v:0"];
     if (staged.hasAudio) args.push("-map", "0:a:0");
-    args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+    args.push("-c:v", "libx264", "-preset", X264_PRESET, "-crf", "23", "-pix_fmt", "yuv420p",
       "-maxrate", "2500k", "-bufsize", "5000k", "-c:a", "copy");
     return args;
   }
@@ -354,6 +357,7 @@ export function h264Args(staged) {
   if (hasAudio) args.push("-i", aFile);
   args.push("-map", "0:v:0");
   if (hasAudio) args.push("-map", "1:a:0");
-  args.push("-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p", "-c:a", "copy");
+  args.push("-c:v", "libx264", "-preset", X264_PRESET, "-crf", "23", "-pix_fmt", "yuv420p",
+    "-maxrate", "2500k", "-bufsize", "5000k", "-c:a", "copy");
   return args;
 }

@@ -29,6 +29,7 @@ import {
   reportReject,
 } from "./breaker.mjs";
 import { fail, headersOf, publicMessage, statusOf } from "./errors.mjs";
+import { h264Args } from "./transcode.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -574,6 +575,16 @@ eq(coded.message, "剧集不存在", "fail 保留消息");
 eq(publicMessage(coded), "剧集不存在", "有业务码时对外透出自身文案");
 eq(publicMessage(fail("UPSTREAM", "")), "内容源暂不可用，请稍后重试", "空消息回落通用文案");
 eq(publicMessage(new Error("内部细节")), "内容源暂不可用，请稍后重试", "无业务码时只给通用文案");
+
+// ------------------------------------------------------------ 转码参数
+section("h264Args（VVC / HEVC 编码参数）");
+
+const hevcArgs = h264Args({ kind: "hevc", mp4File: "x.mp4", hasAudio: true }).join(" ");
+ok(hevcArgs.includes("-preset superfast"), "HEVC 默认使用 superfast 预设");
+ok(hevcArgs.includes("-maxrate 2500k") && hevcArgs.includes("-bufsize 5000k"), "HEVC 有码率上限");
+const vvcArgs = h264Args({ kind: "vvc", vFile: "v.h266", aFile: "a.mp4", hasAudio: true }).join(" ");
+ok(vvcArgs.includes("-maxrate 2500k") && vvcArgs.includes("-bufsize 5000k"), "VVC 也补上码率上限");
+ok(vvcArgs.includes("-map 1:a:0"), "VVC 音频取自第二个输入");
 
 // ------------------------------------------------------------------- 汇总
 

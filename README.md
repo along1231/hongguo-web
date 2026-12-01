@@ -100,7 +100,7 @@ curl -s http://localhost:8787/health
 正常返回：
 
 ```json
-{"service":"hongguo-web","ok":true,"version":"0.14.26","active":"hongguo","sources":5,"accounts":true,"tokenRequired":false}
+{"service":"hongguo-web","ok":true,"version":"0.14.27","active":"hongguo","sources":5,"accounts":true,"tokenRequired":false}
 ```
 
 也可以跑仓库自带的冒烟脚本（检查健康、源列表、首页、猜你喜欢、通道探针等）：
@@ -199,7 +199,7 @@ docker run -d --name hongguo-web \
 
 不用 compose 时换端口：把 `-p 8787:8787` 和 `-e PORT=8787` 一起改成同一个端口即可。
 
-想固定版本就把镜像换成 `ghcr.io/kid941005/hongguo-web:0.14.26`（Docker Hub 上同名：`docker.io/kid941005/hongguo-web:0.14.26`）。
+想固定版本就把镜像换成 `ghcr.io/kid941005/hongguo-web:0.14.27`（Docker Hub 上同名：`docker.io/kid941005/hongguo-web:0.14.27`）。
 
 ### 镜像与标签
 
@@ -235,7 +235,7 @@ docker run -d --name hongguo-web \
 | 关闭官方 SDK 取址 | environment.HONGGUO_SDK_PLAYBACK: `"0"`（不启用 Python SDK 通道，仅走旧接口与 360P 兼容通道） |
 | 允许代理内网媒体 | environment.ALLOW_PRIVATE_MEDIA: `"1"`（默认拒绝，防 SSRF） |
 | 改时区 | environment.TZ: `"Asia/Shanghai"` |
-| 固定版本 | image 改成 `ghcr.io/kid941005/hongguo-web:0.14.26`，或 Docker Hub 的 `docker.io/kid941005/hongguo-web:0.14.26` |
+| 固定版本 | image 改成 `ghcr.io/kid941005/hongguo-web:0.14.27`，或 Docker Hub 的 `docker.io/kid941005/hongguo-web:0.14.27` |
 
 ### 基础
 
@@ -273,6 +273,7 @@ docker run -d --name hongguo-web \
 | 变量 | 默认 | 说明 |
 | --- | --- | --- |
 | FFMPEG_PATH | ffmpeg | 服务端转码用的 ffmpeg；官方镜像已装 7.1+，裸机需自行安装 |
+| TRANSCODE_PRESET | superfast | x264 编码预设；默认 `superfast`（1080P 比原 `veryfast` 快约 39%，弱 NAS 上 2× 播放更不易被转码拖慢）。追求画质可设 `veryfast`，极低配可设 `ultrafast` |
 | TRANSCODE_MAX_INPUT_BYTES | 100663296 | 单集转码输入上限（默认 96 MB） |
 | TRANSCODE_MAX_CONCURRENT | 2 | 同时进行的转码任务上限；槽位排满时先排队等待（见下一行），等不到才返回 503 BUSY |
 | TRANSCODE_QUEUE_WAIT_MS | 8000 | 转码槽位排满时最长排队等待毫秒数（默认 8 秒）；设为 `0` 立即返回 503。排队能让「前一个转码刚好收尾」的请求直接接上，不必让前端降清晰度 |
@@ -542,7 +543,7 @@ hongguo-web/
 - **内置红果搜索**：主通道是官网搜索 JSON 接口；失败才降级首页推荐池检索（fallback:true、结果不全）。
 - **需要 webview 嗅探的源（parse: 1）不可用**：本服务没有浏览器内核。
 - **同时播放上限**：内置红果解密流默认 6 路并发（MAX_STREAMS 可调）；同一集同一档位多人同时点开只取址一次。
-- **红果档位与编码**：360P 是 H.264；1080P 是 HEVC、360P–720P 中间档是 H.266/VVC，浏览器都没有解码器，只有服务端装了 ffmpeg 7.1+ 才转成 H.264 HLS（1080P 转码可用 `HONGGUO_HEVC_TRANSCODE=0` 关闭，关闭后 1080P 只给 HEVC 直连，设备不支持则回落低档）。转码约 12× 实时（单核），并发多了会排队；排队等不到会返回 503 并让前端原档重试。
+- **红果档位与编码**：360P 是 H.264；1080P 是 HEVC、360P–720P 中间档是 H.266/VVC，浏览器都没有解码器，只有服务端装了 ffmpeg 7.1+ 才转成 H.264 HLS（1080P 转码可用 `HONGGUO_HEVC_TRANSCODE=0` 关闭，关闭后 1080P 只给 HEVC 直连，设备不支持则回落低档）。转码默认 `-preset superfast`（可用 `TRANSCODE_PRESET` 覆盖），本机 1080P 约 12× 实时、低配 NAS 会低不少；并发多了会排队，排队等不到会返回 503 并让前端原档重试。倍速播放时前端会按倍速放大 HLS 前向缓冲，并暂停「下一集转码预热」，避免 2× 时转码抢 CPU 造成卡顿。
 - **红果加密格式**：只支持 CENC（AES-128-CTR）、每样本 8 字节 IV、无 subsample、moov 前置的非分片 MP4；上游若改格式会返回 CENC_UNSUPPORTED，而不是花屏。
 - **官方取址（旧 HTTP 签名链）会被限流**：2026-11 起纯 HTTP 签名对匿名设备返回 200 空正文；本服务优先走官方 SDK v5 通道（需要 Python3 + unicorn + pycryptodome，官方镜像已内置），SDK 失败才回旧链，旧链的空正文 / 403 / 429 会进入冷却并回落 360P。
 - **SDK 首次取址较慢**：第一次播放要下载约 5.4MB 官方 SDK 素材到 `DATA_DIR/sdk-cache`，约多花 3–5 秒；之后每集取址 1.5–3 秒。缓存被删除后会重新下载。
@@ -560,6 +561,7 @@ hongguo-web/
 
 最新发布见 [Releases](https://github.com/kid941005/hongguo-web/releases)。main 对应 `:edge`；正式版本打 v* 标签并同时推 `:版本号` 与 `:latest`。
 
+- **v0.14.27**：修复倍速看剧卡顿。① 服务端转码默认 `-preset superfast`（1080P 编码余量比 `veryfast` 多约 39%，可用 `TRANSCODE_PRESET` 覆盖），同时给 VVC 档补上 `-maxrate 2500k -bufsize 5000k`，避免转出码率失控占满带宽；② HLS 分片从 4 秒缩短到 2 秒，转码慢于播放时等待粒度更小、起播更快；③ 前端按播放倍速放大 hls.js 前向缓冲（2× 时 30→60 秒）并设置 30 秒回看缓冲；④ 倍速（>1.25×）时不再预热下一集的转码清单，只缓存 `/api/play` 响应，避免片尾前再起一个 ffmpeg 抢当前集的 CPU。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.27`，状态 healthy）。
 - **v0.14.26**：移除内置的「苹果CMS通用源」和「模板源(示例)」。内置源精简为红果 + 牛牛 + 七猫 + 西饭 + 星芽；源下拉、聚合搜索、换源候选不再需要排除示例源。需要写自定义源可继续按 README 的 JS 源规范编写后导入。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.26`，`sources=5`，状态 healthy）。
 - **v0.14.25**：修正 v0.14.24 的预取触发时机。红果转码 HLS 刚起播时清单只报十几秒，旧逻辑会把它误判成「这一集只剩十几秒」而在开播瞬间就预取下一集；现在起播/续播点 5 秒内不预取，等清单完成（`hlsLive=false`）且距片尾 20 秒才触发。实测红果 1080P 首集开播 38 秒内缓存始终为空，转码清单完成后拖到片尾前 15 秒才预取，切集 231ms 且不再重复请求 `/api/play`。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.25`，状态 healthy）。
 - **v0.14.24**：新增「下一集预取」。播放到距片尾 20 秒时，提前请求下一集的 `/api/play` 并缓存完整响应；直链 mp4 用隐藏 video 预拉首帧，HLS 会逐层解析「主清单 → 子清单 → 首个分片」预热（顺带触发服务端提前转码），切集时直接复用，不再等「上游取址 + 首块解密」。实测切集耗时 xifan 564→447ms、qimao 307→252ms，自动连播同样命中缓存、不再重复取址；关闭播放器/换源会中止预取，最多缓存 6 条、5 分钟后过期。

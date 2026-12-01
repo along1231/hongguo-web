@@ -1545,6 +1545,7 @@
   function applyRate() {
     var v = $('video');
     try { v.playbackRate = state.rate; } catch (e) {}
+    syncHlsBuffer();
     var btn = $('btnRate');
     if (btn) { btn.textContent = rateLabel(state.rate); btn.classList.toggle('on', state.rate !== 1); }
   }
@@ -2152,6 +2153,28 @@
   }
 
 
+  // 倍速播放时按倍速放大 hls.js 的前向缓冲：默认 30 秒是「媒体秒」，2× 只有 15 秒墙钟，
+  // 弱 NAS 转码稍慢就会每十几秒断一次。backBufferLength 限制回看缓冲，避免长剧集占满内存。
+  function hlsBufferConfig(rate) {
+    var r = (typeof rate === "number" && rate > 1) ? rate : 1;
+    var len = Math.min(120, Math.round(30 * r));
+    return {
+      maxBufferLength: len,
+      maxMaxBufferLength: Math.min(600, len * 4),
+      maxBufferSize: Math.min(240 * 1024 * 1024, Math.round(60 * 1024 * 1024 * r)),
+      backBufferLength: 30
+    };
+  }
+  function syncHlsBuffer() {
+    var h = state.hls;
+    if (!h || !h.config) return;
+    var c = hlsBufferConfig(state.rate);
+    h.config.maxBufferLength = c.maxBufferLength;
+    h.config.maxMaxBufferLength = c.maxMaxBufferLength;
+    h.config.maxBufferSize = c.maxBufferSize;
+    h.config.backBufferLength = c.backBufferLength;
+  }
+
   // 把一条 HLS 地址挂到 <video> 上。多码率 master 清单才生成码率档位；服务端转码清单是单码率，
   // 档位仍由 state.qualityOptions（/api/play 给的菜单）决定，这里不覆盖。
   function attachHls(url) {
@@ -2161,7 +2184,7 @@
     // 这期间不能用「临近片尾」判断自动连播，否则刚播到当前已产出的末尾就被当成播完而跳集。
     state.hlsLive = true;
     if (window.Hls && window.Hls.isSupported()) {
-      var hls = new window.Hls({ maxBufferLength: 30 });
+      var hls = new window.Hls(hlsBufferConfig(state.rate));
       state.hls = hls;
       hls.loadSource(url); hls.attachMedia(v);
       hls.on(window.Hls.Events.MANIFEST_PARSED, function () {
@@ -2581,7 +2604,7 @@
       if (state.hlsMode && state.hlsLive) return;
       if (v.currentTime < 5) return;   // 极短窗口（清单刚就绪）不参与片尾判定
       // 临近片尾提前抓下一集的分集直链：切集时直接复用，避免「切了再等取址」的卡顿。
-      if (v.duration - v.currentTime <= NEXT_PREFETCH_AHEAD) prefetchNext();
+      if (v.duration - v.currentTime <= prefetchAhead()) prefetchNext();
       if (v.currentTime > 0 && v.duration - v.currentTime <= 0.6) scheduleAutoNext();
     });
     v.addEventListener('pause', function () { saveProgress(v); });
@@ -2710,6 +2733,8 @@
   var PREFETCH_MAX = 6;
   var PREFETCH_TTL = 5 * 60 * 1000;   // 预取结果 5 分钟内有效（上游直链带签名，不能长期复用）
   var NEXT_PREFETCH_AHEAD = 20;       // 距片尾 20 秒开始预取（每次 timeupdate 判断，缓存/占位去重）
+  // 倍速下按媒体秒折算：2× 时只剩 10 秒墙钟，避免过早拉起下一集。
+  function prefetchAhead() { return Math.max(6, NEXT_PREFETCH_AHEAD / Math.max(1, state.rate || 1)); }
   var prefetchCache = new Map();
   var prefetchEl = null;
   var prefetchKey = '';
@@ -2732,7 +2757,7 @@
     // 起播/续播刚开始时 currentTime 还在 0 附近：此时 duration 可能只是转码清单的「已生成部分」
     // （红果 HLS 一开始只报十几秒），不能把它误当成「这一集只剩十几秒」而立刻预取下一集。
     if ((v.currentTime || 0) < 5) return;
-    if (v.duration - (v.currentTime || 0) > NEXT_PREFETCH_AHEAD) return;
+    if (v.duration - (v.currentTime || 0) > prefetchAhead()) return;
     prefetchNext();
   }
   // 预取要挑「下一集真正会播的那一档」：默认 auto 可能是 HEVC/VVC，不支持 HEVC 的机子预热了也白费。
@@ -2836,7 +2861,11 @@
       trimPrefetch();
       if (prefetchKey === key) prefetchKey = '';
       // 再按实际会播的档位预拉首段：HLS 清单请求会让服务端提前开始转码。
-      warmPrefetchUrl(prefetchUrlFor(r), r.type, key);
+      // 但倍速播放时（尤其弱 NAS）这等于再起一个 ffmpeg 抢当前集的 CPU，反而造成片尾卡顿：
+      // 倍速下只缓存上面的 /api/play 响应，不再预热转码清单。
+      if (!(state.playKind === "native" && (state.rate || 1) > 1.25)) {
+        warmPrefetchUrl(prefetchUrlFor(r), r.type, key);
+      }
     }).catch(function () { if (prefetchKey === key) prefetchKey = ''; });
   }
   function trimPrefetch() {

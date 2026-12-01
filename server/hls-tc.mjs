@@ -13,6 +13,8 @@ import { QUALITIES } from "./stream.mjs";
 import { transcodeAvailable, stageVvcInput, stageHevcInput, stageHevcStream, pumpHevcStream, hevcTranscodeEnabled, dropStage, h264Args } from "./transcode.mjs";
 
 const FFMPEG = process.env.FFMPEG_PATH || "ffmpeg";
+// 2 秒一个分片：转码慢于播放时等待粒度更小，2× 倍速下的卡顿更短、起播也更快。
+const SEGMENT_SEC = 2;
 const MAX_CONCURRENT = Math.max(1, Number(process.env.TRANSCODE_MAX_CONCURRENT || 2) || 2);
 // 槽位满时先排队等一会儿（默认 8s），而不是立刻 503——同一个人连看/多端同看时
 // 1080P 才不会因为「刚好有 2 个转码在跑」被前端降成 540P。
@@ -123,12 +125,12 @@ async function runJob(job, { provider, logger }) {
     return;
   }
   job.state = "running";
-  // 每 4 秒一个分片，并强制在 4 秒整数倍处插关键帧——否则 x264 默认 GOP 会让分片忽长忽短，
+  // 每 SEGMENT_SEC 秒一个分片，并强制在同样整数倍处插关键帧——否则 x264 默认 GOP 会让分片忽长忽短，
   // hls.js 的起播/拖动都会变慢。EVENT 类型清单允许播放中继续追加分片。
   const args = h264Args(staged).concat([
-    "-force_key_frames", "expr:gte(t,n_forced*4)",
+    "-force_key_frames", `expr:gte(t,n_forced*${SEGMENT_SEC})`,
     "-f", "hls",
-    "-hls_time", "4",
+    "-hls_time", String(SEGMENT_SEC),
     "-hls_list_size", "0",
     "-hls_playlist_type", "event",
     "-hls_segment_type", "fmp4",

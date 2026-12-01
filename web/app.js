@@ -18,6 +18,8 @@
     loadingMore: false, autoNextLatch: false, aggregate: false, aggGroups: [],
     // 自动连播：开关（本地持久化）、假结束恢复一次性标志、最后稳定播放位置
     autoNext: true, falseEndRecovered: false, lastPos: 0,
+    // 播放线路：directMode=直连优先（第三方源直连源站，失败自动回退代理）；directFallback=当前直连的代理兜底信息
+    directMode: true, directFallback: null,
     fallback: null, fallbackLoading: false,
     iosFs: false, // iOS Safari 原生视频全屏中（iPhone 不支持元素级全屏，只能靠 webkit 事件记录）
     user: null, favs: [], follows: [],
@@ -1511,10 +1513,13 @@
     var prefetched = readPrefetchedPlay(playKey);
     if (!autoNext && !prefetched) toast('正在解析播放地址…');
     var mySeq = ++playSeq;
-    (prefetched ? Promise.resolve(prefetched) : api('/api/play', { source: state.viewSource, flag: line.flag, id: ep.id })).then(function (r) {
+    (prefetched ? Promise.resolve(prefetched) : api('/api/play', {
+      source: state.viewSource, flag: line.flag, id: ep.id,
+      direct: state.directMode ? 1 : 0,
+    })).then(function (r) {
       // 过期响应（用户又点了别的集/关了播放器）直接丢弃，避免「点 A 播 B」。
       if (mySeq !== playSeq || state.detail !== d) return;
-      openPlayer(r.url, r.type, startAt, autoNext, r.quality);
+      openPlayer(r.url, r.type, startAt, autoNext, r.quality, r);
     }).catch(function (e) {
       if (mySeq !== playSeq || state.detail !== d) return;
       var msg = (e && e.message) || '未知错误';
@@ -2100,6 +2105,10 @@
     // 直链（native）有自己的三级降级阶梯（见 bindPlayerEvents），由它给出具体原因；
     // 这里只管 HLS 等其它播放方式，否则阶梯刚决定「先重试一次」，这条又立刻弹一句通用失败。
     if (state.playKind === 'native') return;
+    // 原生 HLS（Safari 等）直连失败同样先回退代理。
+    if (state.directFallback && !state.directFallback.tried) {
+      if (fallbackToProxy()) return;
+    }
     var code = v.error ? v.error.code : 0;
     var msg = code === 4
       ? '视频源不可用或格式不受支持（MEDIA_ERR_SRC_NOT_SUPPORTED），可能是当前数据源受限，请换源或重试。'
@@ -2211,6 +2220,12 @@
       var recovered = false;
       hls.on(window.Hls.Events.ERROR, function (_e, data) {
         if (!data || !data.fatal) return;
+        // 直连 HLS 的清单/分片是 XHR 拉取，上游不回 ACAO 时就是致命的 NETWORK_ERROR；
+        // 这时切到代理地址即可（代理由服务端取流并重写分片），不要当成源故障。
+        if (state.directFallback && !state.directFallback.tried &&
+            data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          if (fallbackToProxy()) return;
+        }
         if (state.playKind === 'native') {
           // 服务端转码档：转码失败/分片取不到时走和直链一样的降档阶梯，而不是干等一个通用报错。
           if (state.switching) { state.switching = false; updateQualityBtn(); }
@@ -2243,8 +2258,18 @@
     }
   }
 
-  function openPlayer(url, type, startAt, auto, qualityInfo) {
+  function openPlayer(url, type, startAt, auto, qualityInfo, playMeta) {
     var v = $('video');
+    state.directFallback = null;
+    // 直连优先：服务端在 direct=1 时返回上游直链 + proxyUrl。HTTPS 页面不能直连 HTTP 源
+    // （混合内容会被浏览器直接拦掉），这种源一开始就走代理，避免先黑屏再回退。
+    if (playMeta && playMeta.direct && playMeta.proxyUrl) {
+      if (location.protocol === 'https:' && /^http:\/\//i.test(String(url || ''))) {
+        url = playMeta.proxyUrl;
+      } else {
+        state.directFallback = { proxyUrl: playMeta.proxyUrl, type: type, tried: false };
+      }
+    }
     state.pendingSeek = Math.max(0, Math.floor(startAt || 0));
     state.lastSave = 0;
     state.quality = -1;
@@ -2356,6 +2381,22 @@
     });
   }
 
+  // 直连失败（跨域被拦、防盗链 403、源站超时）时自动回退到同一响应的代理地址。
+  // 只有一次机会：代理也失败就交回原来的播放失败阶梯，不制造重试循环。
+  function fallbackToProxy() {
+    var fb = state.directFallback;
+    if (!fb || fb.tried || !fb.proxyUrl) return false;
+    fb.tried = true;
+    var v = $('video');
+    var pos = 0;
+    try { pos = Math.floor(v.currentTime || 0); } catch (e) {}
+    if (!pos) pos = Math.max(0, Math.floor(state.pendingSeek || 0));
+    toast('直连线路不可用，已自动切换本站代理播放');
+    hidePlayerError();
+    openPlayer(fb.proxyUrl, fb.type, pos, false, null, null);
+    return true;
+  }
+
   function saveProgress(v) {
     v = v || $('video');
     if (!state.histKey) return;
@@ -2401,6 +2442,42 @@
     } else {
       toast('自动连播已关闭，播完停在当前集');
     }
+  }
+
+  // ---- 播放线路：直连优先 / 代理优先（第三方 JS 源；内置红果始终走本站）----
+  // 直连优先：/api/play?direct=1 会让服务端额外返回上游直链，浏览器先直连源站，
+  // 不经过 NAS 上行；直连被跨域/防盗链拦截时自动回退到同一响应的 proxyUrl。
+  // 代理优先：保持旧行为，所有媒体都走 /api/media、/api/hls，兼容性最好但占 NAS 上行。
+  var DIRECT_KEY = 'hg_direct';
+  function directModeFromLocal() {
+    try {
+      var raw = localStorage.getItem(DIRECT_KEY);
+      return raw !== '0'; // 缺省/脏值一律直连优先
+    } catch (e) { return true; }
+  }
+  function applyDirectMode() {
+    var btn = $('btnPlayRoute');
+    if (!btn) return;
+    var on = state.directMode !== false;
+    btn.textContent = '线路：' + (on ? '直连优先' : '代理优先');
+    btn.classList.toggle('on', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    btn.title = on
+      ? '第三方源优先直连源站（不走 NAS 上行），失败自动回退本站代理；内置红果始终走本站'
+      : '所有视频都经本站代理转发（兼容性最好，但占用 NAS 上行）';
+  }
+  function initDirectMode() {
+    state.directMode = directModeFromLocal();
+    applyDirectMode();
+    return state.directMode;
+  }
+  function toggleDirectMode() {
+    state.directMode = !state.directMode;
+    try { localStorage.setItem(DIRECT_KEY, state.directMode ? '1' : '0'); } catch (e) {}
+    applyDirectMode();
+    // 已缓存的预取响应带着旧的线路地址，切线路后清掉，避免下一次播放误用。
+    if (typeof prefetchCache !== 'undefined' && prefetchCache && prefetchCache.clear) prefetchCache.clear();
+    toast(state.directMode ? '已切换为直连优先：下次播放优先走源站，失败自动回退代理' : '已切换为代理优先：视频都经本站转发');
   }
 
   // 片尾判定：时长有效且已播到片尾 2 秒内才算「真结束」。
@@ -2638,6 +2715,10 @@
       if (err.code === 1) return;
       if (state.switching) { state.switching = false; updateQualityBtn(); }
       if (state.playKind !== 'native') return;
+      // 直连 mp4 被防盗链/跨域/源站拒绝时，先回退到同一响应的代理地址，再谈降档与换源。
+      if (state.directFallback && !state.directFallback.tried) {
+        if (fallbackToProxy()) return;
+      }
       var label = mediaErrLabel(err.code);
       // 第一级：刚起播/刚切档 10 秒内失败，先原样重载一次同档（一次性标志，避免失败循环）。
       if (!state.switchRetried && Date.now() - state.switchAt < 10000 && replaySameSource(label)) return;
@@ -2743,7 +2824,7 @@
   // 缓存键含「源 + 剧 + 线路 + 集序号」，换源/换剧/换线路都不会误命中。
   function episodePlayKey(lineIdx, epIdx) {
     var id = state.detail ? String(state.detail.id || '') : '';
-    return state.viewSource + '|' + id + '|' + lineIdx + '|' + epIdx;
+    return state.viewSource + '|' + id + '|' + lineIdx + '|' + epIdx + '|' + (state.directMode ? 'd' : 'p');
   }
   // playEpisode 命中预取时直接拿完整 /api/play 响应；过期则回落到正常请求。
   function readPrefetchedPlay(key) {
@@ -2854,7 +2935,10 @@
     if (cached && cached.play && (Date.now() - cached.at) < PREFETCH_TTL) return;
     if (prefetchKey === key) return;
     prefetchKey = key;
-    api('/api/play', { source: state.viewSource, flag: line.flag, id: next.id }).then(function (r) {
+    api('/api/play', {
+      source: state.viewSource, flag: line.flag, id: next.id,
+      direct: state.directMode ? 1 : 0,
+    }).then(function (r) {
       if (!r || !r.url) { if (prefetchKey === key) prefetchKey = ''; return; }
       // 先缓存完整响应：切集时 playEpisode 直接用它，连 /api/play 都不再打一次。
       prefetchCache.set(key, { at: Date.now(), play: r, url: r.url });
@@ -3332,6 +3416,7 @@
     else if (mqMobile.addListener) mqMobile.addListener(onMobileMq);
   }
   $('btnImport').addEventListener('click', openImport);
+  if ($('btnPlayRoute')) $('btnPlayRoute').addEventListener('click', toggleDirectMode);
   $('btnManage').addEventListener('click', openManage);
   $('btnManageClose').addEventListener('click', closeManage);
   $('btnCheckUpdates').addEventListener('click', checkSourceUpdates);
@@ -3450,7 +3535,7 @@
   // P2(#4)：启动即探测 HEVC 解码能力，清晰度菜单才能给出「HEVC·本机不支持」标注
   probeHevcCap();
   initTheme();
-  loadRate(); applyRate(); loadAutoNext(); syncFullBtn(); renderAccount(); loadVersion(); loadHealth();
+  loadRate(); applyRate(); loadAutoNext(); initDirectMode(); syncFullBtn(); renderAccount(); loadVersion(); loadHealth();
   setInterval(loadHealth, 60 * 1000);
   // PWA：注册 service worker（仅 http(s) 下有效）
   if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {

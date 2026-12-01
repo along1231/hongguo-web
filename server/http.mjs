@@ -414,7 +414,12 @@ export function createServer({ provider, sources, catalog, users = null, monitor
     ["GET", /^\/api\/play$/, async ({ json, q }) => {
       const id = (q.get("id") || "").trim();
       if (!id) throw fail("BAD_INPUT", "缺少剧集 id");
-      return json(200, await catalog.play(q.get("source") || undefined, { flag: q.get("flag") || "", id }));
+      return json(200, await catalog.play(q.get("source") || undefined, {
+        flag: q.get("flag") || "",
+        id,
+        // 直连优先：仅第三方 JS 源生效（内置红果必须服务端解密/转码），返回上游直链 + 代理兜底地址。
+        direct: q.get("direct") === "1",
+      }));
     }],
 
     // ---- 媒体 ----

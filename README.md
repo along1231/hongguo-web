@@ -39,7 +39,8 @@
 
 红果的网页端几乎没法直接看：播放地址要现场签名，视频是 CENC 加密，清晰度还混用 HEVC / VVC / H.264 三种编码。本项目把这些麻烦全部收进服务端，浏览器面对的只是一个普通网站。
 
-- **浏览器只跟本服务说话。** 签名取址、CENC 分块解密、Range 转发、HLS 清单重写、VVC / HEVC 转码都在容器里完成，前端拿到的是标准 HLS / MP4。
+- **内置红果的浏览器只跟本服务说话。** 签名取址、CENC 分块解密、Range 转发、HLS 清单重写、VVC / HEVC 转码都在容器里完成，前端拿到的是标准 HLS / MP4。
+- **第三方源可选直连。** 内置红果必须走服务端；导入的糖葫芦 JS 源默认「直连优先」，浏览器从源站 CDN 直接取流，NAS 只负责取址和控制，大幅减少甚至消除视频上行；跨域/防盗链/混合内容拦不住时自动回退本站代理，也可一键切「代理优先」。
 - **一个站点看全部内容。** 首页、分类、搜索、推荐、猜你喜欢、详情、选集、播放、账号、历史、收藏、追更在同一套界面里，桌面与手机共用一套页面。
 - **数据源可扩展。** 内置红果之外，任何符合糖葫芦（THLRedGuo / CatPaw）规范的单文件 JS 源都能导入；支持多源并发聚合搜索与播放失败自动换源。
 - **自托管、可加固。** 个人数据存 SQLite，落盘在宿主机 `./hongguo-data`；容器默认非 root、只读根文件系统、丢弃全部 capability。
@@ -49,13 +50,13 @@
 | 模块 | 能力 |
 | --- | --- |
 | 内置红果源 | 服务端 V5 签名取址（SM3 + x-helios / x-medusa / x-ss-stub）+ CENC 分块解密 + Range 转发；360P H.264、720P VVC 与 1080P HEVC 均由服务端转成 H.264 HLS，按浏览器解码能力自动选档；系列剧支持官方季表切换 |
-| JS 源 | 单文件 spider，独立 worker 线程沙箱；网页内导入 / 自检 / 删除 / 自动更新；多源聚合搜索与播放失败换源 |
+| JS 源 | 单文件 spider，独立 worker 线程沙箱；网页内导入 / 自检 / 删除 / 自动更新；多源聚合搜索与播放失败换源；播放线路「直连优先 / 代理优先」可选，直连失败自动回退代理 |
 | 检索与发现 | 首页分类、分类分页、搜索、推荐页（多榜单按真实评分合并）、猜你喜欢（协同过滤 + 相似题材 + 热门兜底）、无限滚动 |
-| 播放 | HLS 多码率切档、当前分辨率徽标、倍速首尾循环、全屏、下一集预取、跨集自动连播、播放失败诊断、替代源 |
+| 播放 | HLS 多码率切档、当前分辨率徽标、倍速首尾循环、全屏、下一集预取、跨集自动连播、播放失败诊断、替代源、直连优先 / 代理优先线路 |
 | 个人数据 | 账号登录、观看历史 / 续播、收藏、追剧提醒、倍速偏好，跨设备同步（SQLite） |
 | 界面 | 深色 / 浅色 / 跟随设备三档主题、响应式、手机端菜单抽屉、PWA |
 | 运维 | /health、/api/metrics、/api/alerts、缓存清理、访问日志、Webhook 告警、播放通道探针 |
-| 质量 | server/selftest.mjs 离线自测（182 断言），CI 构建镜像前先跑；发布冒烟脚本 |
+| 质量 | server/selftest.mjs 离线自测（186 断言），CI 构建镜像前先跑；发布冒烟脚本 |
 
 ## 截图
 
@@ -100,7 +101,7 @@ curl -s http://localhost:8787/health
 正常返回：
 
 ```json
-{"service":"hongguo-web","ok":true,"version":"0.14.27","active":"hongguo","sources":5,"accounts":true,"tokenRequired":false}
+{"service":"hongguo-web","ok":true,"version":"0.14.28","active":"hongguo","sources":5,"accounts":true,"tokenRequired":false}
 ```
 
 也可以跑仓库自带的冒烟脚本（检查健康、源列表、首页、猜你喜欢、通道探针等）：
@@ -199,7 +200,7 @@ docker run -d --name hongguo-web \
 
 不用 compose 时换端口：把 `-p 8787:8787` 和 `-e PORT=8787` 一起改成同一个端口即可。
 
-想固定版本就把镜像换成 `ghcr.io/kid941005/hongguo-web:0.14.27`（Docker Hub 上同名：`docker.io/kid941005/hongguo-web:0.14.27`）。
+想固定版本就把镜像换成 `ghcr.io/kid941005/hongguo-web:0.14.28`（Docker Hub 上同名：`docker.io/kid941005/hongguo-web:0.14.28`）。
 
 ### 镜像与标签
 
@@ -235,7 +236,7 @@ docker run -d --name hongguo-web \
 | 关闭官方 SDK 取址 | environment.HONGGUO_SDK_PLAYBACK: `"0"`（不启用 Python SDK 通道，仅走旧接口与 360P 兼容通道） |
 | 允许代理内网媒体 | environment.ALLOW_PRIVATE_MEDIA: `"1"`（默认拒绝，防 SSRF） |
 | 改时区 | environment.TZ: `"Asia/Shanghai"` |
-| 固定版本 | image 改成 `ghcr.io/kid941005/hongguo-web:0.14.27`，或 Docker Hub 的 `docker.io/kid941005/hongguo-web:0.14.27` |
+| 固定版本 | image 改成 `ghcr.io/kid941005/hongguo-web:0.14.28`，或 Docker Hub 的 `docker.io/kid941005/hongguo-web:0.14.28` |
 
 ### 基础
 
@@ -482,7 +483,7 @@ var spider = {
 | GET | /api/category?source=&tid=&page= | 分类列表 |
 | GET | /api/search?source=&q=&page= | 搜索；source=__all（或 all=1）为多源聚合 |
 | GET | /api/detail?source=&id= | 详情（标签、线路、剧集；内置红果系列剧带 seasons） |
-| GET | /api/play?source=&flag=&id= | 取播放地址（{ type, url }；内置红果带 quality） |
+| GET | /api/play?source=&flag=&id=&direct= | 取播放地址（{ type, url }；内置红果带 quality）。第三方 JS 源加 direct=1 时返回上游直链 url + 本站兜底 proxyUrl + direct:true；内置红果忽略 direct，始终返回 /api/stream 或 /api/tc |
 | GET | /api/play/fallback?source=&id=&index= | 播放失败时的替代源，最多 3 个候选 |
 | GET | /api/media?u=&r=&at= | 媒体透传（支持 Range，r 为 Referer） |
 | GET | /api/hls?u=&r=&at= | HLS 清单重写（分片走 /api/media；重写出的子清单/分片地址自动带上同一 at） |
@@ -541,6 +542,8 @@ hongguo-web/
 ## 已知限制
 
 - **内置红果搜索**：主通道是官网搜索 JSON 接口；失败才降级首页推荐池检索（fallback:true、结果不全）。
+- **直连优先不是万能**：第三方 HLS 用 XHR 拉清单/分片，源站必须回 `Access-Control-Allow-Origin`；MP4 直链虽不需要 CORS，但可能有 Referer/UA 防盗链、签名过期或 HTTPS 页面遇到 HTTP 源被混合内容拦截。任一失败都会自动回退本站代理；若源站只认特定 Referer/UA，也只有代理能播。内置红果始终走服务端（CENC 解密/转码）。
+- **直连节省的是 NAS 视频上行**：直连模式下浏览器从源站 CDN 取流，NAS 只做取址与控制；代理模式下所有视频流量都经 NAS。多人同时远程观看时，直连对上行带宽的改善最明显。
 - **需要 webview 嗅探的源（parse: 1）不可用**：本服务没有浏览器内核。
 - **同时播放上限**：内置红果解密流默认 6 路并发（MAX_STREAMS 可调）；同一集同一档位多人同时点开只取址一次。
 - **红果档位与编码**：360P 是 H.264；1080P 是 HEVC、360P–720P 中间档是 H.266/VVC，浏览器都没有解码器，只有服务端装了 ffmpeg 7.1+ 才转成 H.264 HLS（1080P 转码可用 `HONGGUO_HEVC_TRANSCODE=0` 关闭，关闭后 1080P 只给 HEVC 直连，设备不支持则回落低档）。转码默认 `-preset superfast`（可用 `TRANSCODE_PRESET` 覆盖），本机 1080P 约 12× 实时、低配 NAS 会低不少；并发多了会排队，排队等不到会返回 503 并让前端原档重试。倍速播放时前端会按倍速放大 HLS 前向缓冲，并暂停「下一集转码预热」，避免 2× 时转码抢 CPU 造成卡顿。
@@ -561,6 +564,7 @@ hongguo-web/
 
 最新发布见 [Releases](https://github.com/kid941005/hongguo-web/releases)。main 对应 `:edge`；正式版本打 v* 标签并同时推 `:版本号` 与 `:latest`。
 
+- **v0.14.28**：新增「直连优先 / 代理优先」播放线路（源菜单一键切换，默认直连优先）。第三方 JS 源的 HLS/MP4 由浏览器直接向源站 CDN 取流，NAS 只做取址与控制，能显著降低或消除远程观看的 NAS 上行；HLS 缺 CORS、MP4 防盗链、HTTPS 页面遇 HTTP 源等失败场景自动回退本站代理，内置红果始终走服务端。偏好存 `localStorage.hg_direct`，直连/代理切换会清掉旧线路的下一集预取缓存。已用七猫 HLS、西饭 MP4 逐项验证直连播放、断网模拟下的代理回退、内置红果仍走 `/api/stream`，并覆盖桌面/手机菜单布局。
 - **v0.14.27**：修复倍速看剧卡顿。① 服务端转码默认 `-preset superfast`（1080P 编码余量比 `veryfast` 多约 39%，可用 `TRANSCODE_PRESET` 覆盖），同时给 VVC 档补上 `-maxrate 2500k -bufsize 5000k`，避免转出码率失控占满带宽；② HLS 分片从 4 秒缩短到 2 秒，转码慢于播放时等待粒度更小、起播更快；③ 前端按播放倍速放大 hls.js 前向缓冲（2× 时 30→60 秒）并设置 30 秒回看缓冲；④ 倍速（>1.25×）时不再预热下一集的转码清单，只缓存 `/api/play` 响应，避免片尾前再起一个 ffmpeg 抢当前集的 CPU。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.27`，状态 healthy）。
 - **v0.14.26**：移除内置的「苹果CMS通用源」和「模板源(示例)」。内置源精简为红果 + 牛牛 + 七猫 + 西饭 + 星芽；源下拉、聚合搜索、换源候选不再需要排除示例源。需要写自定义源可继续按 README 的 JS 源规范编写后导入。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.26`，`sources=5`，状态 healthy）。
 - **v0.14.25**：修正 v0.14.24 的预取触发时机。红果转码 HLS 刚起播时清单只报十几秒，旧逻辑会把它误判成「这一集只剩十几秒」而在开播瞬间就预取下一集；现在起播/续播点 5 秒内不预取，等清单完成（`hlsLive=false`）且距片尾 20 秒才触发。实测红果 1080P 首集开播 38 秒内缓存始终为空，转码清单完成后拖到片尾前 15 秒才预取，切集 231ms 且不再重复请求 `/api/play`。 本机 8787 容器已升级到该版本（`docker compose up -d` 后 `/health` 报 `0.14.25`，状态 healthy）。

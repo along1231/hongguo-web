@@ -632,7 +632,7 @@ export function createCatalog({ provider, sources }) {
     };
   }
 
-  async function play(sourceId, { flag, id }) {
+  async function play(sourceId, { flag, id, direct = false }) {
     const entry = entryOf(sourceId);
     if (!id) throw fail("BAD_INPUT", "缺少剧集 id");
     if (entry.type === "builtin") {
@@ -757,14 +757,18 @@ export function createCatalog({ provider, sources }) {
     const userAgent = headerValue(headers, "user-agent").replace(/[\r\n]/g, "").slice(0, 300);
     const encoded = encodeURIComponent(url);
     const proxyBase = type === "hls" ? "/api/hls?u=" : "/api/media?u=";
-    // 只回本站代理地址：源侧 headers（可能含源自己的 Authorization/Cookie）与上游直链
+    const proxyUrl =
+      proxyBase + encoded +
+      (referer ? "&r=" + encodeURIComponent(referer) : "") +
+      (userAgent ? "&ua=" + encodeURIComponent(userAgent) : "");
+    // 默认只回本站代理地址：源侧 headers（可能含源自己的 Authorization/Cookie）与上游直链
     // 都不该出现在 API 响应里，代理需要的信息已经编码进 url 的 r/ua 参数。
-    return {
-      type,
-      url: proxyBase + encoded +
-        (referer ? "&r=" + encodeURIComponent(referer) : "") +
-        (userAgent ? "&ua=" + encodeURIComponent(userAgent) : ""),
-    };
+    // 用户显式选择「直连优先」时（direct=1）才额外回上游直链与代理兜底地址：
+    // 前端先试直连，失败/跨域被拦时再自动切回 proxyUrl，NAS 上行只在那时产生。
+    if (direct && (type === "hls" || type === "mp4")) {
+      return { type, url, proxyUrl, direct: true };
+    }
+    return { type, url: proxyUrl };
   }
 
   // 播放降级：主源取不到流时，用剧名到其它源找同一部剧，返回可直接跳转的候选（含对应集序号）。
